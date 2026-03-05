@@ -1,21 +1,24 @@
 import IORedis from "ioredis";
 import { Queue } from "bullmq";
 
+const redisHost = process.env.REDIS_HOST || "localhost";
+const redisPort = parseInt(process.env.REDIS_PORT || "6379", 10);
+
 export const connection = new IORedis({
-    host: "localhost",
-    port: 6379,
+    host: redisHost,
+    port: redisPort,
     maxRetriesPerRequest: null,
 });
 
 export const subscriberConnection = new IORedis({
-    host: "localhost",
-    port: 6379,
+    host: redisHost,
+    port: redisPort,
     maxRetriesPerRequest: null,
 });
 
 export const publisherConnection = new IORedis({
-    host: "localhost",
-    port: 6379,
+    host: redisHost,
+    port: redisPort,
     maxRetriesPerRequest: null,
 });
 

@@ -34,7 +34,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
 
         socket.on("job-progress", (data: any) => {
             console.log("Job progress:", data);
-            const { jobId, type, status, totalTokens } = data;
+            const { jobId, type, status, progress, totalTokens } = data;
 
             set((state) => {
                 const updatedJobs = state.allJobs.map((job) => {
@@ -43,12 +43,11 @@ export const useRepoStore = create<RepoState>((set, get) => ({
                         if (type === "status") {
                             updatedJob.status = status;
                         } else if (type === "progress") {
-                            // updatedJob.progress = progress; // If we add progress field later
-                            updatedJob.tokenCount = totalTokens;
+                            updatedJob.progress = progress;
+                            if (totalTokens !== undefined) {
+                                updatedJob.tokenCount = totalTokens;
+                            }
                         }
-                        // We can add progress/tokens to JobDTO if we want to display it
-                        // For now, assuming JobDTO might need extension or we just update status
-                        // If we want to show tokens, we need to extend JobDTO
                         return updatedJob;
                     }
                     return job;
@@ -89,7 +88,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
             set({
                 allJobs,
                 allReadyJobs: allJobs.filter(
-                    (job) => job.status == "COMPLETED"
+                    (job) => job.status == "COMPLETED",
                 ),
             });
             // toast.success(res.data.message ?? "All jobs fetched succesfully");

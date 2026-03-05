@@ -4,7 +4,6 @@ import { prisma } from "./prisma";
 import { downloadRepoToTemp } from "./utils";
 import {
     processFilesForEmbedding,
-    saveChunksInBatches,
     processRepoSummary,
 } from "./utils/worker.utils";
 import fs from "fs/promises";
@@ -64,13 +63,13 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.DOWNLOADING,
-                        })
+                        }),
                     );
 
                     const { tempDir, files } = await downloadRepoToTemp(
                         payload.owner,
                         payload.repo,
-                        payload.token
+                        payload.token,
                     );
                     logger.info("Repository downloaded successfully", {
                         jobId,
@@ -95,7 +94,7 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.DOWNLOADED,
-                        })
+                        }),
                     );
 
                     await jobQueue.add("next-step", {
@@ -143,13 +142,11 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.EMBEDDING,
-                        })
+                        }),
                     );
 
-                    const { allChunksToSave, summarySources, totalTokens } =
-                        await processFilesForEmbedding(files, jobId);
-
-                    await saveChunksInBatches(repoId, allChunksToSave, jobId);
+                    const { summarySources, totalTokens } =
+                        await processFilesForEmbedding(files, jobId, repoId);
 
                     await processRepoSummary(repoId, summarySources, jobId);
 
@@ -175,7 +172,7 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.EMBEDDED,
-                        })
+                        }),
                     );
 
                     await jobQueue.add("next-step", {
@@ -208,7 +205,7 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.CLEANING,
-                        })
+                        }),
                     );
 
                     if (payload.tempDir) {
@@ -237,7 +234,7 @@ const worker = new Worker(
                             jobId,
                             type: "status",
                             status: STATUS.COMPLETED,
-                        })
+                        }),
                     );
 
                     break;
@@ -257,7 +254,7 @@ const worker = new Worker(
                         jobId,
                         type: "status",
                         status: STATUS.FAILED,
-                    })
+                    }),
                 );
                 if (payload.tempDir) {
                     await fs
@@ -288,7 +285,7 @@ const worker = new Worker(
                     jobId,
                     type: "status",
                     status: STATUS.FAILED,
-                })
+                }),
             );
 
             throw err;
@@ -297,7 +294,7 @@ const worker = new Worker(
     {
         connection,
         concurrency: 4,
-    }
+    },
 );
 
 logger.info("Worker started", { workerName: "repo-processor" });

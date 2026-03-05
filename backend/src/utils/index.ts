@@ -93,6 +93,140 @@ export async function generateEmbedding(text: string): Promise<number[]> {
     }
 }
 
+/**
+ * Helper function to call OpenAI with exponential backoff retry for rate limits.
+ */
+async function callWithRetry<T>(
+    fn: () => Promise<T>,
+    maxRetries = 5,
+    baseDelay = 1000,
+): Promise<T> {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+            return await fn();
+        } catch (error: any) {
+            const isRateLimited =
+                error?.status === 429 || error?.code === "rate_limit_exceeded";
+            if (isRateLimited && attempt < maxRetries) {
+                const delay =
+                    baseDelay * Math.pow(2, attempt) + Math.random() * 1000;
+                logger.warn("Rate limited by OpenAI, retrying", {
+                    attempt: attempt + 1,
+                    maxRetries,
+                    delayMs: Math.round(delay),
+                });
+                await new Promise((r) => setTimeout(r, delay));
+            } else {
+                throw error;
+            }
+        }
+    }
+    throw new Error("Max retries exceeded");
+}
+
+/**
+ * Generate embeddings for multiple texts in batches with parallel processing.
+ * Uses controlled concurrency to speed up processing while respecting rate limits.
+ *
+ * Configuration via environment variables:
+ * - OPENAI_PARALLEL_BATCHES: Number of parallel API calls (default: 5)
+ * - OPENAI_BATCH_DELAY_MS: Delay between batches in ms (default: 100)
+ */
+export async function generateBatchEmbeddings(
+    texts: string[],
+    batchSize = 200,
+): Promise<number[][]> {
+    const parallelBatches = parseInt(
+        process.env.OPENAI_PARALLEL_BATCHES || "5",
+        10,
+    );
+    const batchDelayMs = parseInt(
+        process.env.OPENAI_BATCH_DELAY_MS || "100",
+        10,
+    );
+
+    // Split texts into batches
+    const batches: string[][] = [];
+    for (let i = 0; i < texts.length; i += batchSize) {
+        batches.push(texts.slice(i, i + batchSize));
+    }
+
+    logger.info("Generating batch embeddings with parallel processing", {
+        totalTexts: texts.length,
+        batchSize,
+        totalBatches: batches.length,
+        parallelBatches,
+        batchDelayMs,
+    });
+
+    const allEmbeddings: number[][] = new Array(texts.length);
+    let processedBatches = 0;
+
+    // Process batches in parallel chunks
+    for (let i = 0; i < batches.length; i += parallelBatches) {
+        const parallelChunk = batches.slice(i, i + parallelBatches);
+        const startIndex = i;
+
+        const results = await Promise.all(
+            parallelChunk.map(async (batch, chunkIndex) => {
+                const batchNumber = startIndex + chunkIndex + 1;
+
+                logger.info("Processing embedding batch", {
+                    batchNumber,
+                    totalBatches: batches.length,
+                    batchTexts: batch.length,
+                });
+
+                const embeddings = await callWithRetry(async () => {
+                    const response = await openai.embeddings.create({
+                        model: "text-embedding-3-small",
+                        input: batch.map((t) => t.replace(/\n/g, " ")),
+                    });
+                    return response.data.map((d) => d.embedding);
+                });
+
+                logger.info("Batch embeddings generated", {
+                    batchNumber,
+                    totalBatches: batches.length,
+                    embeddingsGenerated: embeddings.length,
+                });
+
+                return { batchIndex: startIndex + chunkIndex, embeddings };
+            }),
+        );
+
+        // Place embeddings in correct order
+        for (const { batchIndex, embeddings } of results) {
+            const textStartIndex = batchIndex * batchSize;
+            embeddings.forEach((emb, idx) => {
+                allEmbeddings[textStartIndex + idx] = emb;
+            });
+        }
+
+        processedBatches += parallelChunk.length;
+        logger.info("Parallel batch chunk completed", {
+            processedBatches,
+            totalBatches: batches.length,
+            progress: `${Math.round((processedBatches / batches.length) * 100)}%`,
+        });
+
+        // Small delay between parallel chunks to avoid rate limits
+        if (i + parallelBatches < batches.length && batchDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, batchDelayMs));
+        }
+    }
+
+    // Filter out any undefined entries (shouldn't happen, but safety check)
+    const finalEmbeddings = allEmbeddings.filter((e) => e !== undefined);
+
+    logger.info("All batch embeddings completed", {
+        totalEmbeddings: finalEmbeddings.length,
+        expectedEmbeddings: texts.length,
+    });
+
+    return finalEmbeddings;
+}
+
 export const generateToken = (user: User, res: Response) => {
     logger.info("Generating JWT token", { userId: user.id });
 
@@ -100,7 +234,7 @@ export const generateToken = (user: User, res: Response) => {
         const token = jwt.sign(
             { id: user.id, name: user.name },
             process.env.JWT_SECRET!,
-            { expiresIn: "7d" }
+            { expiresIn: "7d" },
         );
 
         res.cookie("token", token, {
@@ -194,7 +328,7 @@ const isBinary = (filePath: string): boolean => {
 export async function downloadRepoToTemp(
     owner: string,
     repo: string,
-    token: string
+    token: string,
 ): Promise<DownloadResult> {
     logger.info("Starting repository download", { owner, repo });
 
@@ -292,8 +426,8 @@ export async function downloadRepoToTemp(
     });
     throw new Error(
         `Failed to download ${owner}/${repo}. Tried branches: ${branches.join(
-            ", "
-        )}`
+            ", ",
+        )}`,
     );
 }
 
@@ -303,7 +437,7 @@ export function formatVector(embedding: number[]): string {
 
 export async function addChunksToRepo(
     repoId: string,
-    chunks: { text: string; embedding: number[] }[]
+    chunks: { text: string; embedding: number[] }[],
 ) {
     logger.info("Adding chunks to repository", {
         repoId,
@@ -319,7 +453,7 @@ export async function addChunksToRepo(
         });
 
         const query = `
-    INSERT INTO "RepoChunck" ("id", "repoId", "content", "embeddings", "createdAt", "updatedAt")
+    INSERT INTO "RepoChunk" ("id", "repoId", "content", "embeddings", "createdAt", "updatedAt")
     VALUES 
       ${values.join(",")}
   `;
@@ -342,11 +476,13 @@ export async function addChunksToRepo(
 export async function searchRepoChunks(
     repoId: string,
     queryEmbedding: number[],
-    limit = 5
+    limit = 15,
+    similarityThreshold = 0.3,
 ): Promise<RepoChunkResult[]> {
     logger.info("Searching repository chunks", {
         repoId,
         limit,
+        similarityThreshold,
         embeddingDimensions: queryEmbedding.length,
     });
 
@@ -363,19 +499,22 @@ export async function searchRepoChunks(
         rc."repoId",
         rc.content,
         1 - (rc.embeddings <=> q.v) AS similarity
-      FROM "RepoChunck" rc, query_vec q
+      FROM "RepoChunk" rc, query_vec q
       WHERE rc."repoId" = $1
+        AND (1 - (rc.embeddings <=> q.v)) >= $3
       ORDER BY rc.embeddings <=> q.v
       LIMIT $2;
     `,
             repoId,
-            limit
+            limit,
+            similarityThreshold,
         );
 
         logger.info("Search completed", {
             repoId,
             resultsFound: result.length,
             topSimilarity: result[0]?.similarity ?? 0,
+            threshold: similarityThreshold,
         });
 
         return result;
@@ -386,6 +525,55 @@ export async function searchRepoChunks(
         });
         throw error;
     }
+}
+
+export async function searchMultiQuery(
+    repoId: string,
+    queries: string[],
+    limit = 15,
+): Promise<RepoChunkResult[]> {
+    logger.info("Searching with multiple queries", {
+        repoId,
+        queryCount: queries.length,
+        limit,
+    });
+
+    // Generate embeddings for all queries
+    const embeddings = await Promise.all(
+        queries.map((q) => generateEmbedding(q)),
+    );
+
+    // Search with each query
+    const allResults = await Promise.all(
+        embeddings.map((emb) => searchRepoChunks(repoId, emb, limit)),
+    );
+
+    // Deduplicate and merge results by chunk ID, keeping highest similarity
+    const chunkMap = new Map<string, RepoChunkResult>();
+
+    for (const results of allResults) {
+        for (const chunk of results) {
+            const existing = chunkMap.get(chunk.id);
+            if (!existing || chunk.similarity > existing.similarity) {
+                chunkMap.set(chunk.id, chunk);
+            }
+        }
+    }
+
+    // Convert back to array and sort by similarity
+    const mergedResults = Array.from(chunkMap.values()).sort(
+        (a, b) => b.similarity - a.similarity,
+    );
+
+    logger.info("Multi-query search completed", {
+        repoId,
+        totalQueriesSearched: queries.length,
+        uniqueChunksFound: mergedResults.length,
+        topSimilarity: mergedResults[0]?.similarity ?? 0,
+    });
+
+    // Return top N results
+    return mergedResults.slice(0, limit);
 }
 
 export const buildRepoContext = (chunks: RepoChunkResult[]) => {
@@ -410,10 +598,78 @@ export const buildRepoContext = (chunks: RepoChunkResult[]) => {
     return context;
 };
 
+export function buildHierarchicalContext(
+    chunks: RepoChunkResult[],
+    repoSummary: string | null,
+): string {
+    logger.info("Building hierarchical repository context", {
+        chunkCount: chunks.length,
+        hasSummary: !!repoSummary,
+    });
+
+    // Group chunks by file path (extract from content)
+    const fileGroups = new Map<string, RepoChunkResult[]>();
+
+    for (const chunk of chunks) {
+        // Extract file path from content (format: "File: path/to/file\n\ncontent")
+        const fileMatch = chunk.content.match(/^File:\s*(.+?)\n/);
+        const filePath = fileMatch ? fileMatch[1] : "Unknown";
+
+        if (!fileGroups.has(filePath)) {
+            fileGroups.set(filePath, []);
+        }
+        fileGroups.get(filePath)!.push(chunk);
+    }
+
+    // Build hierarchical context
+    let context = "";
+
+    // Add repository summary first if available
+    if (repoSummary) {
+        context += `## Repository Overview\n${repoSummary}\n\n`;
+    }
+
+    context += `## Relevant Code Sections\n\n`;
+
+    // Sort file groups by highest similarity chunk in each group
+    const sortedGroups = Array.from(fileGroups.entries()).sort((a, b) => {
+        const maxSimA = Math.max(...a[1].map((c) => c.similarity));
+        const maxSimB = Math.max(...b[1].map((c) => c.similarity));
+        return maxSimB - maxSimA;
+    });
+
+    // Build context for each file group
+    for (const [filePath, groupChunks] of sortedGroups) {
+        const maxSimilarity = Math.max(...groupChunks.map((c) => c.similarity));
+        context += `### ${filePath} (relevance: ${maxSimilarity.toFixed(3)})\n\n`;
+
+        // Sort chunks within group by similarity
+        const sortedChunks = groupChunks.sort(
+            (a, b) => b.similarity - a.similarity,
+        );
+
+        for (const chunk of sortedChunks) {
+            // Remove the "File: path" prefix since we already have it in the header
+            const cleanContent = chunk.content.replace(/^File:\s*.+?\n\n/, "");
+            context += `${cleanContent}\n\n`;
+        }
+
+        context += `---\n\n`;
+    }
+
+    logger.info("Hierarchical context built", {
+        fileGroups: fileGroups.size,
+        totalChunks: chunks.length,
+        contextLength: context.length,
+    });
+
+    return context;
+}
+
 export const buildUserPrompt = (
     context: string,
     chatHistory: string,
-    currentQuestion: string
+    currentQuestion: string,
 ) => {
     logger.info("Building user prompt", {
         contextLength: context.length,
@@ -436,7 +692,7 @@ export const buildUserPrompt = (
 export function splitText(
     text: string,
     chunkSize = 1000,
-    overlap = 200
+    overlap = 200,
 ): string[] {
     logger.info("Splitting text into chunks", {
         textLength: text.length,
@@ -463,7 +719,7 @@ export function splitText(
 export const askRepoAI = async (
     context: string,
     question: string,
-    history: string
+    history: string,
 ) => {
     logger.info("Sending request to OpenAI", {
         contextLength: context.length,
@@ -521,7 +777,7 @@ export const formatChatHistory = (chatHistory: any[]) => {
 
                     Previous Answer ${i + 1}:
                     ${h.answer}
-                    `
+                    `,
         )
         .join("\n");
 
@@ -599,6 +855,84 @@ export function isOverviewQuestion(question: string) {
         q.includes("high level") ||
         q.includes("summary")
     );
+}
+
+export function detectComplexQuestion(question: string): boolean {
+    const q = question.toLowerCase();
+
+    // Patterns that indicate a broad, architectural, or "how does it work" question
+    const complexPatterns = [
+        "how does this work",
+        "how is this working",
+        "how does it work",
+        "internally working",
+        "how to use",
+        "how do i use",
+        "how can i use",
+        "architecture",
+        "design pattern",
+        "data flow",
+        "how are",
+        "how is",
+        "explain how",
+        "walk me through",
+        "what are the main",
+        "what are all",
+        "show me how",
+    ];
+
+    return complexPatterns.some((pattern) => q.includes(pattern));
+}
+
+export async function expandQuery(
+    question: string,
+    summary: string,
+): Promise<string[]> {
+    logger.info("Expanding complex question into sub-queries", {
+        originalQuestion: question,
+    });
+
+    const prompt = `
+You are a senior software engineer helping to understand a codebase.
+
+Given this broad question about a repository, generate 3-5 specific sub-questions that would help answer it comprehensively.
+
+Original Question: "${question}"
+
+Repository Summary: "${summary}"
+
+Generate sub-questions that cover:
+- High-level architecture/design
+- Implementation details
+- Usage/integration patterns
+- Data structures/models
+- Key algorithms or logic
+
+Return ONLY a JSON array of strings, nothing else. Example format:
+["How is the core module structured?", "What data structures are used?", "How do components interact?"]
+`;
+
+    const res = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        temperature: 0.3,
+        messages: [{ role: "user", content: prompt }],
+    });
+
+    try {
+        const content = res.choices[0].message.content || "[]";
+        const subQueries = JSON.parse(content);
+
+        logger.info("Query expansion completed", {
+            originalQuestion: question,
+            subQueriesGenerated: subQueries.length,
+            subQueries,
+        });
+
+        return Array.isArray(subQueries) ? subQueries : [question];
+    } catch (error) {
+        logger.error("Failed to parse expanded queries, using original", error);
+        return [question];
+    }
 }
 
 export async function rewriteQuestion(question: string, summary: string) {

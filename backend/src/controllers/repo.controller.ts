@@ -88,6 +88,7 @@ export const getAllJobsForGivenUser = async (req: Request, res: Response) => {
         const allJobs: JobDTO[] = jobs.map((job) => ({
             jobId: job.id,
             status: job.status,
+            progress: job.progress,
             error: job.error || undefined,
             repoId: job.repoId,
             repoUrl: job.repo.url,

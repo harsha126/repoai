@@ -18,9 +18,11 @@ const PORT = process.env.PORT || 4000;
 const httpServer = http.createServer(app);
 
 // Initialize Socket.IO
+const allowedOrigins = ["http://localhost:5173", "http://localhost:3010"];
+
 const io = new Server(httpServer, {
     cors: {
-        origin: "http://localhost:5173",
+        origin: allowedOrigins,
         credentials: true,
     },
 });
@@ -60,9 +62,9 @@ app.use(express.urlencoded({ limit: "10mb", extended: true }));
 app.use(cookieParser());
 app.use(
     cors({
-        origin: "http://localhost:5173",
+        origin: allowedOrigins,
         credentials: true,
-    })
+    }),
 );
 
 app.get("/health", (_req, res) => {

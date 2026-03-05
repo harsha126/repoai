@@ -8,6 +8,16 @@ services:
             POSTGRES_USER: app
             POSTGRES_PASSWORD: app
             POSTGRES_DB: appdb
+        command:
+            [
+                "postgres",
+                "-c",
+                "log_statement=none",
+                "-c",
+                "log_min_duration_statement=-1",
+                "-c",
+                "log_min_error_statement=error",
+            ]
         volumes:
             - db_data:/var/lib/postgresql/data
         ports:
@@ -42,11 +52,30 @@ services:
             NODE_ENV: production
             PORT: 4000
             DATABASE_URL: postgres://app:app@db:5432/appdb
-            REDIS_HOST: redis 
+            REDIS_HOST: redis
             REDIS_PORT: 6379
             OPENAI_API_KEY: ${OPENAI_API_KEY}
+            JWT_SECRET: ${JWT_SECRET}
         ports:
             - "4000:4000"
+        networks:
+            - app-net
+
+    worker:
+        build:
+            context: ./backend
+            dockerfile: Dockerfile
+        container_name: repoai-worker
+        depends_on:
+            - db
+            - redis
+        environment:
+            NODE_ENV: production
+            DATABASE_URL: postgres://app:app@db:5432/appdb
+            REDIS_HOST: redis
+            REDIS_PORT: 6379
+            OPENAI_API_KEY: ${OPENAI_API_KEY}
+        command: ["./docker-worker-entrypoint.sh"]
         networks:
             - app-net
 
@@ -54,6 +83,8 @@ services:
         build:
             context: ./frontend
             dockerfile: Dockerfile
+            args:
+                VITE_API_BASE_URL: http://localhost:4000
         container_name: repoai-web
         depends_on:
             - api

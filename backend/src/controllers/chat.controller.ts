@@ -3,11 +3,15 @@ import { logger } from "../logger";
 import {
     askRepoAI,
     buildRepoContext,
+    buildHierarchicalContext,
+    detectComplexQuestion,
+    expandQuery,
     formatChatHistory,
     generateEmbedding,
     isOverviewQuestion,
     RepoChunkResult,
     rewriteQuestion,
+    searchMultiQuery,
     searchRepoChunks,
 } from "../utils";
 import { prisma } from "../prisma";
@@ -34,22 +38,53 @@ export const postMessage = async (req: Request, res: Response) => {
         });
     }
 
-    const enhancedQuestion = await rewriteQuestion(
-        currentMessage,
-        repo?.summary || ""
-    );
+    // Detect if this is a complex/generalized question
+    const isComplex = detectComplexQuestion(currentMessage);
+    logger.info("Question complexity detected", {
+        isComplex,
+        question: currentMessage,
+    });
 
-    console.log(enhancedQuestion);
-    const queryEmbeddings = await generateEmbedding(
-        enhancedQuestion || currentMessage
-    );
-    const topkChucks: RepoChunkResult[] = await searchRepoChunks(
-        repoId,
-        queryEmbeddings
-    );
+    let topkChucks: RepoChunkResult[] = [];
+
+    if (isComplex) {
+        // For complex questions, use multi-query expansion
+        logger.info("Using multi-query expansion for complex question");
+
+        const subQueries = await expandQuery(
+            currentMessage,
+            repo?.summary || "",
+        );
+
+        // Search with all sub-queries
+        topkChucks = await searchMultiQuery(repoId, subQueries, 15);
+
+        logger.info("Multi-query search completed", {
+            subQueriesCount: subQueries.length,
+            chunksRetrieved: topkChucks.length,
+        });
+    } else {
+        // For simple questions, use enhanced single query
+        const enhancedQuestion = await rewriteQuestion(
+            currentMessage,
+            repo?.summary || "",
+        );
+
+        console.log(enhancedQuestion);
+        const queryEmbeddings = await generateEmbedding(
+            enhancedQuestion || currentMessage,
+        );
+        topkChucks = await searchRepoChunks(repoId, queryEmbeddings, 15);
+
+        logger.info("Single query search completed", {
+            chunksRetrieved: topkChucks.length,
+        });
+    }
+
+    // Fallback to keyword search if not enough results
     if (!topkChucks || topkChucks.length <= 3) {
         if (repo && repo.keywords) {
-            const keywordChunks = await prisma.repoChunck.findMany({
+            const keywordChunks = await prisma.repoChunk.findMany({
                 where: {
                     repoId,
                     OR: repo.keywords.map((keyword) => ({
@@ -62,20 +97,29 @@ export const postMessage = async (req: Request, res: Response) => {
             });
 
             const keyWordsEmbeddings = await generateEmbedding(
-                keywordChunks.reduce((full, curr) => {
-                    return full + curr + "\n";
-                }, "")
+                keywordChunks.reduce((full: string, curr: any) => {
+                    return full + curr.content + "\n";
+                }, ""),
             );
             const keywordEmChunks = await searchRepoChunks(
                 repoId,
-                keyWordsEmbeddings
+                keyWordsEmbeddings,
+                15,
             );
 
             topkChucks.push(...keywordEmChunks);
         }
     }
-    const queryContext = buildRepoContext(topkChucks);
-    logger.debug("Query Context built", { queryContext });
+
+    // Use hierarchical context building for better organization
+    const queryContext = buildHierarchicalContext(
+        topkChucks,
+        repo?.summary || null,
+    );
+    logger.debug("Hierarchical context built", {
+        contextLength: queryContext.length,
+    });
+
     const formattedChatHistory =
         chatHistory && chatHistory.length > 0
             ? formatChatHistory(chatHistory)
@@ -84,7 +128,7 @@ export const postMessage = async (req: Request, res: Response) => {
     const aiRes = await askRepoAI(
         queryContext,
         formattedChatHistory,
-        enhancedQuestion || currentMessage
+        currentMessage, // Use original question, not enhanced
     );
     return res.json({
         answer: aiRes,

@@ -10,6 +10,7 @@ export interface ApiResponse<T> {
 export interface JobDTO {
     jobId: string;
     status: string;
+    progress: number;
     error?: string;
     repoId: string;
     repoUrl: string;

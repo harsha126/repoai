@@ -9,6 +9,7 @@ RUN npm install
 
 COPY tsconfig*.json ./
 COPY prisma ./prisma
+COPY prisma.config.ts ./
 COPY src ./src
 
 # Generate Prisma client
@@ -26,16 +27,22 @@ ENV NODE_ENV=production
 
 # Only copy needed files
 COPY package*.json ./
+
+# Copy prisma schema and config first, then install and generate
+COPY prisma ./prisma
+COPY prisma.config.ts ./
 RUN npm install --omit=dev
 
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
+# Generate Prisma client in production environment
+RUN npx prisma generate
+
 COPY --from=builder /app/dist ./dist
-COPY prisma ./prisma
 
 # optional: little entry script to run migrations then start server
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
+COPY docker-worker-entrypoint.sh ./docker-worker-entrypoint.sh
 RUN chmod +x ./docker-entrypoint.sh
+RUN chmod +x ./docker-worker-entrypoint.sh
 
 EXPOSE 4000
 

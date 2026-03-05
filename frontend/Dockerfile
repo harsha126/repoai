@@ -8,6 +8,8 @@ RUN npm install
 COPY . .
 # For Vite: npm run build (and outputs to dist/)
 # For CRA: npm run build (outputs to build/)
+ARG VITE_API_BASE_URL
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
 RUN npm run build
 
 # --- Stage 2: serve static files ---

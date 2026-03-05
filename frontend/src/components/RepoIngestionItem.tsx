@@ -4,6 +4,7 @@ interface Props {
     job: {
         jobId: string;
         status: string;
+        progress: number;
         error?: string;
         repoUrl: string;
         tokenCount?: number;
@@ -81,9 +82,12 @@ const RepoIngestionItem: React.FC<Props> = ({ job, onCancel }) => {
 
             <progress
                 className={`progress ${statusColor(job.status)} w-full mt-3`}
-                value={statusToProgress(job.status)}
+                value={job.progress ?? statusToProgress(job.status)}
                 max={100}
             />
+            <p className="text-xs text-base-content/60 mt-1">
+                {job.progress ?? statusToProgress(job.status)}% complete
+            </p>
 
             {job.error && (
                 <p className="text-xs text-error mt-2">Error: {job.error}</p>
