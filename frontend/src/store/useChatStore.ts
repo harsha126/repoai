@@ -4,11 +4,26 @@ import { axiosInstance } from "../lib/axios";
 
 export type Role = "user" | "ai";
 
+export interface Citation {
+    tag: string;
+    filePath: string;
+    startLine: number | null;
+    endLine: number | null;
+    symbolName: string | null;
+}
+
+export interface AnswerMeta {
+    citations?: Citation[];
+    confidence?: number;
+}
+
 export interface ChatMessage {
     id: string;
     role: Role;
     content: string;
     isLoading?: boolean;
+    citations?: Citation[];
+    confidence?: number;
 }
 
 export interface ChatState {
@@ -20,7 +35,7 @@ export interface ChatState {
     addUserMessage: (content: string) => void;
     addAIMessage: (content: string) => void;
     setAILoading: () => void;
-    replaceLastAIMessage: (content: string) => void;
+    replaceLastAIMessage: (content: string, meta?: AnswerMeta) => void;
     clearChat: () => void;
 }
 
@@ -86,14 +101,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
     },
 
-    replaceLastAIMessage: (content) => {
+    replaceLastAIMessage: (content, meta) => {
         const { currentRepo, chats } = get();
         if (!currentRepo) return;
 
         const currentChats = chats[currentRepo] || [];
         const updatedRepoChats = currentChats.map((m, i) =>
             i === currentChats.length - 1
-                ? { ...m, content, isLoading: false }
+                ? {
+                      ...m,
+                      content,
+                      isLoading: false,
+                      citations: meta?.citations,
+                      confidence: meta?.confidence,
+                  }
                 : m
         );
 
@@ -123,9 +144,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             chatHistory: chatHistoryForBackend,
         });
 
-        const { answer } = res.data;
+        const { answer, citations, confidence } = res.data;
 
-        get().replaceLastAIMessage(answer);
+        get().replaceLastAIMessage(answer, { citations, confidence });
     },
 
     clearChat: () => {

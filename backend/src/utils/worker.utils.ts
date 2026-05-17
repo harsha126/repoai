@@ -1,225 +1,224 @@
 import fs from "fs/promises";
 import { get_encoding } from "tiktoken";
-import pLimit from "p-limit";
 import {
-    splitText,
-    generateBatchEmbeddings,
     addChunksToRepo,
     generateRepoSummary,
+    ChunkInsert,
+    SavedFile,
 } from "./index";
 import { logger } from "../logger";
 import { prisma } from "../prisma";
-import { SavedFile } from "./index";
 import { publisherConnection } from "../queueConfig";
+import { env } from "../config/env";
+import { embed } from "../llm";
+import { chunkFile, CodeChunk } from "../rag/chunking/ast-chunker";
+import { contextualizeFileChunks } from "../rag/chunking/contextualize";
+import { invalidateRepoResponses } from "../rag/cache";
 
-interface ChunkData {
-    text: string;
-    filePath: string;
-}
+/** Chunks buffered before an embed+store flush, keeps memory bounded. */
+const CHUNK_FLUSH_SIZE = 400;
+/** Skip files larger than this (generated / minified / vendored). */
+const MAX_FILE_BYTES = 1_500_000;
+const DB_BATCH_SIZE = 50;
 
-interface FileProcessResult {
-    chunks: ChunkData[];
-    summarySource: string | null;
+const SUMMARY_SOURCE_RE =
+    /(^|\/)(readme|package\.json|pom\.xml|main\.|index\.|app\.|application\.|config\.)/i;
+
+interface PreparedChunk {
+    chunk: CodeChunk;
+    contextPrefix: string | null;
     tokens: number;
-    success: boolean;
 }
+
+interface ProcessResult {
+    repoSummary: string;
+    processedFiles: number;
+    skippedFiles: number;
+    totalTokens: number;
+    totalChunksSaved: number;
+}
+
+/** Read the handful of files that best describe the repo, for summarization. */
+async function gatherSummarySources(files: SavedFile[]): Promise<string[]> {
+    const candidates = files
+        .filter((f) => SUMMARY_SOURCE_RE.test(f.relativePath))
+        .slice(0, 12);
+
+    const texts: string[] = [];
+    for (const file of candidates) {
+        try {
+            const content = await fs.readFile(file.fullPath, "utf-8");
+            texts.push(
+                `File: ${file.relativePath}\n\n${content.slice(0, 4000)}`,
+            );
+        } catch {
+            /* unreadable file - skip */
+        }
+    }
+    return texts;
+}
+
+/** Build the text actually embedded: context prefix + locator + raw code. */
+const buildEmbedText = (prepared: PreparedChunk): string => {
+    const { chunk, contextPrefix } = prepared;
+    const locator = `File: ${chunk.filePath}${
+        chunk.symbolName ? ` (${chunk.symbolName})` : ""
+    }`;
+    return [contextPrefix, locator, chunk.content]
+        .filter(Boolean)
+        .join("\n\n");
+};
+
+const publishProgress = async (
+    jobId: string,
+    progress: number,
+    phase: string,
+    meta: Record<string, unknown> = {},
+) => {
+    await prisma.job.update({
+        where: { id: jobId },
+        data: { progress },
+    });
+    await publisherConnection.publish(
+        "job-updates",
+        JSON.stringify({ jobId, type: "progress", progress, phase, ...meta }),
+    );
+};
 
 /**
- * Process a single file: read content, split into chunks, and identify summary sources.
+ * Full ingestion pipeline for a downloaded repo:
+ *   1. summarize the repo (summary is needed to contextualize chunks)
+ *   2. AST-chunk every file, contextualize, embed, and store - streaming so
+ *      memory stays bounded for large repos.
  */
-async function processFile(file: SavedFile): Promise<FileProcessResult> {
-    try {
-        const rawContent = await fs.readFile(file.fullPath, "utf-8");
-        const textChunks = splitText(rawContent);
-        const enc = get_encoding("cl100k_base");
-
-        let tokens = 0;
-        const chunks: ChunkData[] = textChunks.map((chunkText) => {
-            tokens += enc.encode(chunkText).length;
-            return {
-                text: chunkText,
-                filePath: file.relativePath,
-            };
-        });
-        enc.free();
-
-        // Check if this file should be included in summary
-        const lowerPath = file.relativePath.toLowerCase();
-        let summarySource: string | null = null;
-        if (
-            lowerPath.includes("readme") ||
-            lowerPath.endsWith("package.json") ||
-            lowerPath.endsWith("pom.xml") ||
-            lowerPath.includes("main.") ||
-            lowerPath.includes("index.") ||
-            lowerPath.includes("app.") ||
-            lowerPath.includes("application.") ||
-            lowerPath.includes("config.")
-        ) {
-            summarySource = `File: ${file.relativePath}\n\n${rawContent.slice(0, 4000)}`;
-        }
-
-        return { chunks, summarySource, tokens, success: true };
-    } catch {
-        return { chunks: [], summarySource: null, tokens: 0, success: false };
-    }
-}
-
 export const processFilesForEmbedding = async (
     files: SavedFile[],
     jobId: string,
     repoId: string,
-) => {
-    logger.info("Starting streaming file processing", {
-        jobId,
-        totalFiles: files.length,
-    });
+): Promise<ProcessResult> => {
+    logger.info("Starting ingestion", { jobId, totalFiles: files.length });
 
-    const CHUNK_BATCH_SIZE = 500; // Process 500 chunks at a time to avoid OOM
-    const limit = pLimit(20);
-    let processedFileCount = 0;
+    // --- Phase 1: repo summary ---------------------------------------------
+    const summarySources = await gatherSummarySources(files);
+    let repoSummary = "";
+    if (summarySources.length > 0) {
+        const summary = await generateRepoSummary(summarySources, repoId);
+        repoSummary = summary.summary;
+        await prisma.repo.update({
+            where: { id: repoId },
+            data: { summary: summary.summary, keywords: summary.keywords },
+        });
+        logger.info("Repo summary generated", {
+            jobId,
+            keywords: summary.keywords.length,
+        });
+    } else {
+        logger.warn("No summary source files found", { jobId });
+    }
+    await publishProgress(jobId, 5, "summarizing");
+
+    // --- Phase 2: chunk + contextualize + embed + store --------------------
+    const enc = get_encoding("cl100k_base");
+    let buffer: PreparedChunk[] = [];
     let totalTokens = 0;
+    let totalChunksSaved = 0;
     let processedFiles = 0;
     let skippedFiles = 0;
-    const summarySources: string[] = [];
 
-    // Buffer to accumulate chunks before processing
-    let chunkBuffer: ChunkData[] = [];
-    let totalChunksSaved = 0;
+    const flush = async () => {
+        if (buffer.length === 0) return;
+        const batch = buffer;
+        buffer = [];
 
-    // Helper function to process and save a batch of chunks
-    const processAndSaveBatch = async (
-        chunks: ChunkData[],
-        isFinal: boolean,
-    ) => {
-        if (chunks.length === 0) return;
-
-        logger.info("Processing chunk batch", {
-            jobId,
-            batchSize: chunks.length,
-            totalSavedSoFar: totalChunksSaved,
-        });
-
-        // Generate chunk texts with file paths
-        const chunkTexts = chunks.map(
-            (chunk) => `File: ${chunk.filePath}\n\n${chunk.text}`,
-        );
-
-        // Generate embeddings for this batch
-        const embeddings = await generateBatchEmbeddings(chunkTexts, 200);
-
-        // Prepare chunks with embeddings
-        const chunksToSave = chunkTexts.map((text, index) => ({
-            text,
-            embedding: embeddings[index],
+        const embeddings = await embed(batch.map(buildEmbedText), repoId);
+        const inserts: ChunkInsert[] = batch.map((prepared, i) => ({
+            content: prepared.chunk.content,
+            embedding: embeddings[i],
+            contextPrefix: prepared.contextPrefix,
+            filePath: prepared.chunk.filePath,
+            language: prepared.chunk.language,
+            symbolName: prepared.chunk.symbolName,
+            symbolKind: prepared.chunk.symbolKind,
+            startLine: prepared.chunk.startLine,
+            endLine: prepared.chunk.endLine,
+            tokenCount: prepared.tokens,
         }));
 
-        // Save to database in smaller sub-batches
-        const DB_BATCH_SIZE = 50;
-        for (let i = 0; i < chunksToSave.length; i += DB_BATCH_SIZE) {
-            const batch = chunksToSave.slice(i, i + DB_BATCH_SIZE);
-            await addChunksToRepo(repoId, batch);
-            totalChunksSaved += batch.length;
-
-            logger.info("Batch saved", {
-                jobId,
-                chunksInBatch: batch.length,
-                chunksSavedSoFar: totalChunksSaved,
-            });
+        for (let i = 0; i < inserts.length; i += DB_BATCH_SIZE) {
+            await addChunksToRepo(repoId, inserts.slice(i, i + DB_BATCH_SIZE));
         }
-
-        // Publish and persist progress
-        if (isFinal) {
-            // Persist 100% to database for reload persistence
-            await prisma.job.update({
-                where: { id: jobId },
-                data: { progress: 100 },
-            });
-            publisherConnection.publish(
-                "job-updates",
-                JSON.stringify({
-                    jobId,
-                    type: "progress",
-                    progress: 100,
-                    phase: "embedding",
-                    processedFiles: files.length,
-                    totalFiles: files.length,
-                    totalTokens,
-                }),
-            );
-        }
+        totalChunksSaved += inserts.length;
+        if (global.gc) global.gc();
     };
 
-    // Phase 1 & 2 combined: Read files and process chunks in streaming fashion
     for (const file of files) {
         try {
-            const result = await processFile(file);
-            processedFileCount++;
-
-            if (result.success) {
-                chunkBuffer.push(...result.chunks);
-                if (result.summarySource) {
-                    summarySources.push(result.summarySource);
-                }
-                totalTokens += result.tokens;
-                processedFiles++;
-            } else {
+            const stat = await fs.stat(file.fullPath);
+            if (stat.size > MAX_FILE_BYTES) {
                 skippedFiles++;
+                continue;
             }
 
-            // Process batch when buffer is full
-            if (chunkBuffer.length >= CHUNK_BATCH_SIZE) {
-                await processAndSaveBatch(chunkBuffer, false);
-                chunkBuffer = []; // Clear buffer to free memory
-
-                // Force garbage collection hint (V8 may honor this)
-                if (global.gc) {
-                    global.gc();
-                }
+            const content = await fs.readFile(file.fullPath, "utf-8");
+            if (!content.trim()) {
+                skippedFiles++;
+                continue;
             }
 
-            // Publish and persist progress every 10 files
-            if (
-                processedFileCount % 10 === 0 ||
-                processedFileCount === files.length
-            ) {
-                const progress = Math.round(
-                    (processedFileCount / files.length) * 50,
-                );
-                // Persist to database for reload persistence
-                await prisma.job.update({
-                    where: { id: jobId },
-                    data: { progress },
+            const chunks = await chunkFile(file.relativePath, content);
+            const prefixes = env.enableContextualChunks
+                ? await contextualizeFileChunks(chunks, repoSummary)
+                : chunks.map(() => "");
+
+            chunks.forEach((chunk, i) => {
+                const tokens = enc.encode(chunk.content).length;
+                totalTokens += tokens;
+                buffer.push({
+                    chunk,
+                    contextPrefix: prefixes[i] || null,
+                    tokens,
                 });
-                publisherConnection.publish(
-                    "job-updates",
-                    JSON.stringify({
-                        jobId,
-                        type: "progress",
-                        progress,
-                        phase: "reading",
-                        processedFiles: processedFileCount,
-                        totalFiles: files.length,
-                    }),
-                );
-            }
+            });
+            processedFiles++;
+
+            if (buffer.length >= CHUNK_FLUSH_SIZE) await flush();
         } catch (error) {
+            skippedFiles++;
             logger.warn("Failed to process file", {
                 jobId,
                 file: file.relativePath,
-                error,
+                error: (error as Error).message,
             });
-            skippedFiles++;
+        }
+
+        if (
+            (processedFiles + skippedFiles) % 10 === 0 ||
+            processedFiles + skippedFiles === files.length
+        ) {
+            const done = processedFiles + skippedFiles;
+            const progress = 5 + Math.round((done / files.length) * 90);
+            await publishProgress(jobId, progress, "embedding", {
+                processedFiles: done,
+                totalFiles: files.length,
+            });
         }
     }
 
-    // Process any remaining chunks in buffer
-    if (chunkBuffer.length > 0) {
-        await processAndSaveBatch(chunkBuffer, true);
-        chunkBuffer = [];
-    }
+    await flush();
+    enc.free();
 
-    logger.info("Streaming processing complete", {
+    await prisma.repo.update({
+        where: { id: repoId },
+        data: { tokenCount: totalTokens },
+    });
+    await invalidateRepoResponses(repoId);
+    await publishProgress(jobId, 100, "embedding", {
+        processedFiles: files.length,
+        totalFiles: files.length,
+        totalTokens,
+    });
+
+    logger.info("Ingestion complete", {
         jobId,
         processedFiles,
         skippedFiles,
@@ -228,73 +227,10 @@ export const processFilesForEmbedding = async (
     });
 
     return {
-        summarySources,
+        repoSummary,
         processedFiles,
         skippedFiles,
         totalTokens,
         totalChunksSaved,
     };
-};
-
-export const saveChunksInBatches = async (
-    repoId: string,
-    chunks: { text: string; embedding: number[] }[],
-    jobId: string,
-) => {
-    if (chunks.length > 0) {
-        const BATCH_SIZE = 50;
-        const totalBatches = Math.ceil(chunks.length / BATCH_SIZE);
-
-        logger.info("Starting batch save", {
-            jobId,
-            totalChunks: chunks.length,
-            batchSize: BATCH_SIZE,
-            totalBatches,
-        });
-
-        for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-            const batch = chunks.slice(i, i + BATCH_SIZE);
-            await addChunksToRepo(repoId, batch);
-
-            logger.info("Batch saved", {
-                jobId,
-                batchNumber: Math.floor(i / BATCH_SIZE) + 1,
-                totalBatches,
-                chunksInBatch: batch.length,
-                chunksSavedSoFar: i + batch.length,
-            });
-        }
-    } else {
-        logger.warn("No chunks to save", { jobId });
-    }
-};
-
-export const processRepoSummary = async (
-    repoId: string,
-    summarySources: string[],
-    jobId: string,
-) => {
-    if (summarySources.length > 0) {
-        logger.info("Generating repository summary", {
-            jobId,
-            sourceFiles: summarySources.length,
-        });
-
-        const summary = await generateRepoSummary(summarySources);
-        if (summary) {
-            logger.info(summary);
-            const rr = JSON.parse(summary || "{}");
-            await prisma.repo.update({
-                where: { id: repoId },
-                data: {
-                    summary: rr.summary,
-                    keywords: rr.keywords,
-                },
-            });
-        }
-
-        logger.info("Repository summary saved", { jobId });
-    } else {
-        logger.warn("No summary sources found", { jobId });
-    }
 };

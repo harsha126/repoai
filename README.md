@@ -13,7 +13,9 @@ RepoAI is built as a monorepo using the following modern technologies:
 -   **Database:** PostgreSQL (with `pgvector` for AI embeddings)
 -   **ORM:** Prisma
 -   **Queue & Caching:** Redis, BullMQ
--   **AI Integration:** OpenAI API (GPT models), Tiktoken (Token counting)
+-   **AI Integration:** Provider-agnostic multi-model layer (OpenAI + Anthropic),
+    AST-aware code chunking (tree-sitter), hybrid retrieval (vector + full-text)
+    with reranking, and an automated evaluation harness
 -   **Real-time:** Socket.IO
 
 ### Frontend
@@ -55,9 +57,44 @@ REDIS_HOST=localhost
 REDIS_PORT=6379
 OPENAI_API_KEY=your_openai_api_key_here
 
+# Optional - enables Anthropic models for complex answers / evaluation.
+# Without it, those tasks transparently fall back to OpenAI.
+ANTHROPIC_API_KEY=your_anthropic_api_key_here
+
 # Frontend
 VITE_API_BASE_URL=http://localhost:4000 # Adjust if necessary
 ```
+
+**Optional model / RAG configuration** (sensible defaults are built in):
+
+```env
+# Per-task model routing as "provider:model". Cheap tasks use a small model,
+# complex answer generation uses a frontier model.
+MODEL_ANSWER_COMPLEX=anthropic:claude-sonnet-4-6
+MODEL_ANSWER_SIMPLE=openai:gpt-4o-mini
+MODEL_EVAL=anthropic:claude-sonnet-4-6
+# Also: MODEL_CLASSIFY, MODEL_REWRITE, MODEL_EXPAND, MODEL_RERANK,
+#       MODEL_SUMMARIZE, MODEL_CONTEXTUALIZE, MODEL_VERIFY
+
+EMBEDDING_MODEL=text-embedding-3-small   # keep 1536-dim to match the schema
+ENABLE_PROMPT_CACHING=true
+ENABLE_CONTEXTUAL_CHUNKS=true            # set false for faster, cheaper ingestion
+RAG_RESPONSE_CACHE_TTL=86400
+RAG_EMBED_CACHE_TTL=2592000
+```
+
+### Evaluating answer quality
+
+The backend ships an automated evaluation harness. After a repo is ingested:
+
+```bash
+cd backend
+npm run eval -- --repoId <repoId>          # generates a golden Q&A set on first run
+npm run eval -- --repoId <repoId> --regenerate   # force a fresh golden set
+```
+
+It reports faithfulness, answer correctness, context precision/recall, answer
+relevancy and an overall pass rate, and stores each run in the `EvalRun` table.
 
 ### Method 1: Docker (Recommended)
 

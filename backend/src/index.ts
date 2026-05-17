@@ -8,8 +8,10 @@ import chatRouter from "./routes/chat.route";
 import { Server } from "socket.io";
 import http from "http";
 import { subscriberConnection } from "./queueConfig";
+import { validateEnv } from "./config/env";
 
 dotenv.config();
+validateEnv();
 
 const app = express();
 const PORT = process.env.PORT || 4000;
