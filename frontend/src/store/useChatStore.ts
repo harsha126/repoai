@@ -128,13 +128,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
     addAIMessage: async (content) => {
         const { currentRepo, chats } = get();
         if (!currentRepo) return;
-        const history = chats[currentRepo] || [];
+        // Drop the last two entries: the current question and the in-flight
+        // "Thinking..." placeholder. Only completed prior turns are history.
+        const priorMessages = (chats[currentRepo] || []).slice(0, -2);
         const chatHistoryForBackend = [];
-        for (let i = 0; i < history.length - 1; i += 2) {
-            if (history[i].role === "user" && history[i + 1]?.role === "ai") {
+        for (let i = 0; i + 1 < priorMessages.length; i += 2) {
+            if (
+                priorMessages[i].role === "user" &&
+                priorMessages[i + 1].role === "ai"
+            ) {
                 chatHistoryForBackend.push({
-                    question: history[i].content,
-                    answer: history[i + 1].content,
+                    question: priorMessages[i].content,
+                    answer: priorMessages[i + 1].content,
                 });
             }
         }
