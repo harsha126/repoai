@@ -54,7 +54,7 @@ export const generateToken = (user: User, res: Response) => {
         res.cookie("token", token, {
             httpOnly: true,
             maxAge: 60 * 60 * 1000 * 24 * 7,
-            secure: process.env.NODE_ENV === "production",
+            secure: process.env.COOKIE_SECURE === "true",
             sameSite: "strict",
         });
 

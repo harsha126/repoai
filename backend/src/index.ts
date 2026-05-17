@@ -20,7 +20,7 @@ const PORT = process.env.PORT || 4000;
 const httpServer = http.createServer(app);
 
 // Initialize Socket.IO
-const allowedOrigins = ["http://localhost:5173", "http://localhost:3010"];
+const allowedOrigins = ["http://localhost:5173", "http://localhost:3020"];
 
 const io = new Server(httpServer, {
     cors: {

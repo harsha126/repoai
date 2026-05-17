@@ -8,15 +8,27 @@ import {
     ProviderResult,
 } from "../types";
 
-const client = new OpenAI({ apiKey: env.openaiApiKey });
+const useOpenRouter = process.env.USE_OPENROUTER === "true";
+
+const client = new OpenAI(
+    useOpenRouter
+        ? {
+              apiKey: process.env.OPENROUTER_API_KEY,
+              baseURL: "https://openrouter.ai/api/v1",
+              defaultHeaders: {
+                  "HTTP-Referer": "https://repoai.local",
+                  "X-Title": "RepoAI",
+              },
+          }
+        : { apiKey: env.openaiApiKey },
+);
+
+const resolveModel = (model: string): string =>
+    useOpenRouter && !model.includes("/") ? "openai/" + model : model;
 
 const buildSystem = (params: CompleteParams): string =>
     [params.cachePrefix, params.system].filter(Boolean).join("\n\n");
 
-/**
- * OpenAI chat-completions provider. Prompt caching is automatic for prefixes
- * over ~1024 tokens, so no explicit cache markers are needed.
- */
 export const openaiProvider: LLMProvider = {
     async complete(
         params: CompleteParams,
@@ -32,7 +44,7 @@ export const openaiProvider: LLMProvider = {
         const completion = await callWithRetry(
             () =>
                 client.chat.completions.create({
-                    model: spec.model,
+                    model: resolveModel(spec.model),
                     temperature: params.temperature ?? spec.temperature,
                     max_tokens: params.maxTokens ?? spec.maxTokens,
                     messages,
@@ -40,7 +52,7 @@ export const openaiProvider: LLMProvider = {
                         ? { response_format: { type: "json_object" as const } }
                         : {}),
                 }),
-            `openai:${spec.model}`,
+            (useOpenRouter ? "openrouter" : "openai") + ":" + spec.model,
         );
 
         const usage = completion.usage;
@@ -60,7 +72,6 @@ export interface EmbeddingResult {
     promptTokens: number;
 }
 
-/** Generate embeddings for a batch of texts via the OpenAI embeddings API. */
 export const embedBatch = async (
     texts: string[],
     model: string,
@@ -68,10 +79,10 @@ export const embedBatch = async (
     const response = await callWithRetry(
         () =>
             client.embeddings.create({
-                model,
+                model: resolveModel(model),
                 input: texts.map((t) => t.replace(/\n/g, " ")),
             }),
-        `openai-embed:${model}`,
+        (useOpenRouter ? "openrouter" : "openai") + "-embed:" + model,
     );
     return {
         embeddings: response.data.map((d) => d.embedding),

@@ -26,7 +26,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     initializeSocket: () => {
         if (get().socket) return;
 
-        const socket = io("http://localhost:4000");
+        const socket = io();
 
         socket.on("connect", () => {
             console.log("Connected to websocket");

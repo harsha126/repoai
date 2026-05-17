@@ -1,4 +1,4 @@
-export type Provider = "openai" | "anthropic";
+export type Provider = "openai" | "anthropic" | "openrouter";
 
 /**
  * Logical tasks in the RAG pipeline. Each maps to a provider+model via the

@@ -134,7 +134,7 @@ export const embed = async (
                 recordCost(
                     "EMBED",
                     {
-                        provider: "openai",
+                        provider: process.env.USE_OPENROUTER === "true" ? "openrouter" : "openai",
                         model,
                         usage: {
                             promptTokens,

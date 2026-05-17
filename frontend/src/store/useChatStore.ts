@@ -2,6 +2,16 @@ import toast from "react-hot-toast";
 import { create } from "zustand";
 import { axiosInstance } from "../lib/axios";
 
+const randomId = (): string => {
+    if (typeof crypto !== "undefined" && typeof (crypto as any).randomUUID === "function") {
+        return (crypto as any).randomUUID() as string;
+    }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+};
+
 export type Role = "user" | "ai";
 
 export interface Citation {
@@ -60,7 +70,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ isSending: true });
         try {
             const newMessage: ChatMessage = {
-                id: crypto.randomUUID(),
+                id: randomId(),
                 role: "user",
                 content,
             };
@@ -85,7 +95,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (!currentRepo) return;
 
         const loadingMessage: ChatMessage = {
-            id: crypto.randomUUID(),
+            id: randomId(),
             role: "ai",
             content: "Thinking...",
             isLoading: true,

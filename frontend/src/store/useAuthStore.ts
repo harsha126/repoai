@@ -29,6 +29,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     isLoggingIn: false,
     isLoggingOut: false,
     checkAuth: async () => {
+        set({ isCheckingAuth: true });
         try {
             const res = await axiosInstance.get("/auth/check");
             set({ authUser: res.data, isCheckingAuth: false });
