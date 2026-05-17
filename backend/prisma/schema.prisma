@@ -1,9 +1,6 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -24,18 +21,19 @@ model User {
 }
 
 model Repo {
-  id        String       @id @default(cuid())
-  url       String
-  owner     String
-  branch    String?
-  userId    String
-  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  jobs      Job[]
-  chunks    RepoChunk[]
-  summary   String?
-  keywords  String[]
+  id         String      @id @default(cuid())
+  url        String
+  owner      String
+  branch     String?
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  jobs       Job[]
+  chunks     RepoChunk[]
+  evalSets   EvalSet[]
+  summary    String?
+  keywords   String[]
   tokenCount Int?
 }
 
@@ -52,11 +50,84 @@ model Job {
 }
 
 model RepoChunk {
-  id         String                       @id @default(cuid())
-  repoId     String
-  repo       Repo                         @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  embeddings Unsupported("vector(1536)")?
-  content    String
-  createdAt  DateTime                     @default(now())
-  updatedAt  DateTime                     @updatedAt
+  id            String                       @id @default(cuid())
+  repoId        String
+  repo          Repo                         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  embeddings    Unsupported("vector(1536)")?
+  content       String
+  contextPrefix String?
+  filePath      String                       @default("")
+  language      String?
+  symbolName    String?
+  symbolKind    String?
+  startLine     Int?
+  endLine       Int?
+  tokenCount    Int?
+  contentTsv    Unsupported("tsvector")?
+  createdAt     DateTime                     @default(now())
+  updatedAt     DateTime                     @updatedAt
+
+  @@index([repoId])
+  @@index([repoId, filePath])
+}
+
+// Per-call cost / token accounting for every LLM and embedding request.
+model LlmCostLog {
+  id               String   @id @default(cuid())
+  repoId           String?
+  task             String
+  provider         String
+  model            String
+  promptTokens     Int      @default(0)
+  cachedTokens     Int      @default(0)
+  completionTokens Int      @default(0)
+  costUsd          Float    @default(0)
+  latencyMs        Int      @default(0)
+  createdAt        DateTime @default(now())
+
+  @@index([repoId])
+  @@index([task])
+}
+
+// A generated golden question set used to evaluate a repo's RAG quality.
+model EvalSet {
+  id        String         @id @default(cuid())
+  repoId    String
+  repo      Repo           @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  questions EvalQuestion[]
+  runs      EvalRun[]
+  createdAt DateTime       @default(now())
+
+  @@index([repoId])
+}
+
+model EvalQuestion {
+  id              String   @id @default(cuid())
+  evalSetId       String
+  evalSet         EvalSet  @relation(fields: [evalSetId], references: [id], onDelete: Cascade)
+  question        String
+  goldenAnswer    String
+  goldenFilePaths String[]
+  difficulty      String   @default("medium")
+  createdAt       DateTime @default(now())
+
+  @@index([evalSetId])
+}
+
+model EvalRun {
+  id                String   @id @default(cuid())
+  evalSetId         String
+  evalSet           EvalSet  @relation(fields: [evalSetId], references: [id], onDelete: Cascade)
+  repoId            String
+  faithfulness      Float    @default(0)
+  answerCorrectness Float    @default(0)
+  contextPrecision  Float    @default(0)
+  contextRecall     Float    @default(0)
+  answerRelevancy   Float    @default(0)
+  passRate          Float    @default(0)
+  detail            Json?
+  createdAt         DateTime @default(now())
+
+  @@index([repoId])
+  @@index([evalSetId])
 }

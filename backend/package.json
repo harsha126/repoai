@@ -7,9 +7,11 @@
     "start": "node dist/index.js",
     "dev:server": "ts-node-dev --respawn --transpile-only src/index.ts",
     "dev:worker": "ts-node-dev --respawn --transpile-only src/worker.ts",
-    "dev": "concurrently -n \"API,WORKER\" -c \"blue,magenta\" \"npm run dev:server\" \"npm run dev:worker\""
+    "dev": "concurrently -n \"API,WORKER\" -c \"blue,magenta\" \"npm run dev:server\" \"npm run dev:worker\"",
+    "eval": "ts-node --transpile-only src/eval/run-eval.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.71.0",
     "@prisma/adapter-pg": "^7.1.0",
     "@prisma/client": "^7.1.0",
     "axios": "^1.13.2",
@@ -27,7 +29,10 @@
     "prisma": "^7.1.0",
     "socket.io": "^4.8.1",
     "tiktoken": "^1.0.22",
-    "unzipper": "^0.10.14"
+    "tree-sitter-wasms": "^0.1.12",
+    "unzipper": "^0.10.14",
+    "web-tree-sitter": "^0.25.10",
+    "zod": "^4.1.12"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",
@@ -38,6 +43,7 @@
     "@types/socket.io": "^3.0.1",
     "@types/unzipper": "^0.10.11",
     "concurrently": "^8.2.2",
+    "ts-node": "^10.9.2",
     "ts-node-dev": "^2.x",
     "typescript": "^5.x"
   }

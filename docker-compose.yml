@@ -55,6 +55,7 @@ services:
             REDIS_HOST: redis
             REDIS_PORT: 6379
             OPENAI_API_KEY: ${OPENAI_API_KEY}
+            ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
             JWT_SECRET: ${JWT_SECRET}
         ports:
             - "4000:4000"
@@ -75,6 +76,7 @@ services:
             REDIS_HOST: redis
             REDIS_PORT: 6379
             OPENAI_API_KEY: ${OPENAI_API_KEY}
+            ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
         command: ["./docker-worker-entrypoint.sh"]
         networks:
             - app-net

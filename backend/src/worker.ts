@@ -2,10 +2,7 @@ import { Worker } from "bullmq";
 import { connection, jobQueue, STEPS, STATUS } from "./queueConfig";
 import { prisma } from "./prisma";
 import { downloadRepoToTemp } from "./utils";
-import {
-    processFilesForEmbedding,
-    processRepoSummary,
-} from "./utils/worker.utils";
+import { processFilesForEmbedding } from "./utils/worker.utils";
 import fs from "fs/promises";
 import { logger } from "./logger";
 import { connection as redisPublisher } from "./queueConfig";
@@ -145,18 +142,7 @@ const worker = new Worker(
                         }),
                     );
 
-                    const { summarySources, totalTokens } =
-                        await processFilesForEmbedding(files, jobId, repoId);
-
-                    await processRepoSummary(repoId, summarySources, jobId);
-
-                    // Update repo with token count
-                    await prisma.repo.update({
-                        where: { id: repoId },
-                        data: {
-                            tokenCount: totalTokens,
-                        },
-                    });
+                    await processFilesForEmbedding(files, jobId, repoId);
 
                     await prisma.job.update({
                         where: { id: jobId },
