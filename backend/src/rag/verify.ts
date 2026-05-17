@@ -33,7 +33,7 @@ ${context}
 Answer to check:
 ${answer}
 
-Extract the answer's factual claims about the code. For each, decide if it is supported by the source context.
+Extract the answer's factual claims ABOUT THIS SPECIFIC REPOSITORY (its files, functions, classes, configuration, or runtime behavior). Ignore general background statements about programming concepts, protocols, or technologies - those are out of scope and must not be counted. For each repository-specific claim, decide if it is supported by the source context.
 Return JSON only:
 {
   "supportedCount": number,

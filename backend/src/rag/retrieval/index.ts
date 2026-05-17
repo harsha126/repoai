@@ -81,7 +81,15 @@ export async function retrieveContext(
 
     const topN =
         classification.complexity === "COMPLEX" ? TOP_N_COMPLEX : TOP_N_SIMPLE;
-    const reranked = await rerankChunks(question, fused, topN, repoId);
+    // Rerank against the history-aware rewritten query, not the raw question -
+    // a follow-up like "give me the code" is meaningless to the reranker, but
+    // its rewrite ("the LspWebSocketHandler implementation") is not.
+    const reranked = await rerankChunks(
+        classification.rewrittenQuery || question,
+        fused,
+        topN,
+        repoId,
+    );
 
     return {
         chunks: reranked,
